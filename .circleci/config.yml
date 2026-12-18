@@ -4,16 +4,75 @@ jobs:
   build-and-test:
     machine:
       image: ubuntu-2204:current
-      docker_layer_caching: true
+    environment:
+      IMAGE: vkx1337/hello-world-printer
     steps:
       - checkout
-      - run: make deps
-      - run: make lint
-      - run: make test
-      - run: make docker_build
-      - run: make docker_push
+      - run:
+          name: Instalacja zależności
+          command: make deps
+      - run:
+          name: Wykonanie testów
+          command: make test
+      - run:
+          name: Linting
+          command: make lint
+      - run:
+          name: Build i push obrazu z tagiem SHA
+          command: make docker_push TAG=${IMAGE}:${CIRCLE_SHA1}
+      - run:
+          name: Push obrazu z tagiem latest (bez ponownego builda)
+          command: make -o docker_build docker_push
+      - run:
+          name: Weryfikacja obrazu na Docker Hub
+          command: docker manifest inspect ${IMAGE}:${CIRCLE_SHA1} > /dev/null
+
+  deploy:
+    docker:
+      - image: google/cloud-sdk:slim
+    environment:
+      REGION: europe-central2
+      SERVICE: hello-world-printer
+      IMAGE: docker.io/vkx1337/hello-world-printer
+    steps:
+      - run:
+          name: Login do GCP (OIDC, Workload Identity Federation)
+          command: |
+            echo "$CIRCLE_OIDC_TOKEN" > /tmp/oidc_token.txt
+            gcloud iam workload-identity-pools create-cred-config \
+              "projects/${GCP_PROJECT_NUMBER}/locations/global/workloadIdentityPools/circleci-pool/providers/circleci-provider" \
+              --service-account="${GCP_SERVICE_ACCOUNT_EMAIL}" \
+              --credential-source-file=/tmp/oidc_token.txt \
+              --output-file=/tmp/gcp_cred_config.json
+            gcloud auth login --brief --cred-file=/tmp/gcp_cred_config.json
+            gcloud config set project "${GCP_PROJECT_ID}"
+      - run:
+          name: Deploy do Cloud Run
+          command: |
+            gcloud run deploy "$SERVICE" \
+              --image "$IMAGE:${CIRCLE_SHA1}" \
+              --region "$REGION" \
+              --port 5000
+      - run:
+          name: Smoke test
+          command: |
+            URL=$(gcloud run services describe "$SERVICE" --region "$REGION" --format='value(status.url)')
+            echo "Sprawdzam $URL/"
+            for i in $(seq 1 10); do
+              curl -fsS "$URL/" && exit 0
+              sleep 5
+            done
+            echo "Aplikacja nie odpowiada" && exit 1
 
 workflows:
-  basic:
+  build-deploy:
     jobs:
-      - build-and-test
+      - build-and-test:
+          context: dockerhub
+      - deploy:
+          context: gcp
+          requires:
+            - build-and-test
+          filters:
+            branches:
+              only: master
