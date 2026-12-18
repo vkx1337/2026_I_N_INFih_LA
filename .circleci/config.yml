@@ -36,9 +36,6 @@ jobs:
       IMAGE: docker.io/vkx1337/hello-world-printer
     steps:
       - run:
-          name: Debug OIDC
-          command: echo "$CIRCLE_OIDC_TOKEN" | cut -d. -f2 | base64 -d 2>/dev/null; echo
-      - run:
           name: Login do GCP (OIDC, Workload Identity Federation)
           command: |
             echo "$CIRCLE_OIDC_TOKEN" > /tmp/oidc_token.txt
